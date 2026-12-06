@@ -87,7 +87,7 @@ Activate the environment:
 | Windows cmd | `.venv\Scripts\activate.bat` |
 | macOS / Linux | `source .venv/bin/activate` |
 
-Install and run (installation takes a few minutes):
+Install and run:
 
 ```bash
 pip install -r requirements.txt
@@ -141,7 +141,10 @@ Everything is optional. Create `.env` from the template (`cp .env.example .env`,
 
 ## Tests
 
+Tests and the knowledge-base scripts need the development packages (`requirements-dev.txt` includes `requirements.txt`; installation takes a few minutes):
+
 ```bash
+pip install -r requirements-dev.txt
 python -m unittest
 ```
 
@@ -188,4 +191,4 @@ Dockerfile, gunicorn.conf.py  app image and production server settings
 docker-compose.yml            app + Redis
 ```
 
-The knowledge base is rebuilt with `python -m scripts.ingest` (PDF and Word) and `python -m scripts.scrape` (web pages). The Croatian README describes the pipeline, the calculator rules and the demo data in more detail.
+The knowledge base is rebuilt (after `pip install -r requirements-dev.txt`) with `python -m scripts.ingest` (PDF and Word) and `python -m scripts.scrape` (web pages). The Croatian README describes the pipeline, the calculator rules and the demo data in more detail.

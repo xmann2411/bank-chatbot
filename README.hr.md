@@ -42,11 +42,13 @@ Zatim, ovisno o terminalu:
 
 Kad je okruženje uključeno, na početku retka u terminalu piše `(.venv)`. Ako PowerShell javi *"running scripts is disabled on this system"*, pogledajte [Česti problemi](#česti-problemi).
 
-**3. Instalirajte pakete** (traje nekoliko minuta)
+**3. Instalirajte pakete**
 
 ```bash
 pip install -r requirements.txt
 ```
+
+To je dovoljno za chat i web server. Za testove i skripte za bazu znanja treba `requirements-dev.txt` (vidi [Testovi](#testovi)).
 
 **4. Pokrenite chat u terminalu**
 
@@ -218,7 +220,7 @@ Koristi se javni API HNB-a (`https://api.hnb.hr/tecajn-eur/v3`), bez ključa. Te
 
 ## Baza znanja
 
-Bot ne čita PDF-ove i Word dokumente izravno. Svi izvori se jednom pretvore u markdown i izrežu na dijelove (chunkove), a bot pretražuje samo njih.
+Bot ne čita PDF-ove i Word dokumente izravno. Svi izvori se jednom pretvore u markdown i izrežu na dijelove (chunkove), a bot pretražuje samo njih. Skripte za to trebaju razvojne pakete: `pip install -r requirements-dev.txt`.
 
 ```
 data/raw/pdf/*.pdf     ─┐
@@ -247,7 +249,10 @@ Banka i svi njeni dokumenti su izmišljeni. Brojke na web stranici i u dokumenti
 
 ## Testovi
 
+Testovi trebaju razvojne pakete. `requirements-dev.txt` uključuje i `requirements.txt`, a instalacija traje nekoliko minuta:
+
 ```bash
+pip install -r requirements-dev.txt
 python -m unittest
 ```
 
