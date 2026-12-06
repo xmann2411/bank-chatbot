@@ -1,321 +1,179 @@
-# Banka Demo – chatbot
+# Banka Demo – banking chatbot
 
-[![Testovi](https://github.com/xmann2411/bank-chatbot/actions/workflows/tests.yml/badge.svg)](https://github.com/xmann2411/bank-chatbot/actions/workflows/tests.yml)
+[![Tests](https://github.com/xmann2411/bank-chatbot/actions/workflows/tests.yml/badge.svg)](https://github.com/xmann2411/bank-chatbot/actions/workflows/tests.yml)
 
-Chatbot za izmišljenu banku "Banka Demo d.d.". Zna tri stvari:
+🇭🇷 [Hrvatska verzija](README.hr.md)
 
-1. **odgovoriti na pitanja o banci** iz dokumentacije (PDF, Word, web stranice)
-2. **izračunati mjesečnu ratu** gotovinskog ili stambenog kredita (samo u EUR)
-3. **pokazati tečajnu listu HNB-a** i preračunati iznos između valuta
+A chatbot for a fictional Croatian bank that answers questions from the bank's documents (PDF, Word and web pages), calculates monthly payments for cash and housing loans, and converts currencies using the Croatian National Bank (HNB) exchange-rate API. The language model only reads the customer's message: interest rates come from a rate table and every number is computed by deterministic code, so the bot cannot invent a rate or a payment. Every model step has a rule-based fallback, so the bot works fully without an API key and keeps answering when the model is unavailable.
 
-Radi na hrvatskom i engleskom, u terminalu ili kao chat na web stranici banke. Za rad **ne treba API ključ**: bez ključa radi po pravilima (simulirani mod), a s ključem koristi Claude.
+<!-- GIF -->
 
-## Što treba
+## Architecture
 
-- **Python 3.12 ili noviji** (testirano na 3.12 i 3.14). Provjera: `python --version`
-- **Git**
-- **Internet** za instalaciju paketa i tečajnu listu HNB-a
-- Opcionalno: **Docker Desktop** za spremanje razgovora u Redis, i **Anthropic API ključ** za pravi model
+Every message goes through the same steps in [`bankbot/agent.py`](bankbot/agent.py):
 
-## Brzi početak
+```mermaid
+flowchart TD
+    M([Customer message]) --> C{"Reply to a<br/>'Did you mean…?' question?"}
+    C -- yes --> P["Use the chosen option<br/>as the message"]
+    C -- no --> T["Fix typos<br/>spelling.py · rules mode only"]
+    P --> T
+    T --> O{"Short answer to the bot's<br/>open question?<br/>yes / no, amount after an FX rate"}
+    O -- yes --> D
+    O -- no --> I["Detect intent<br/>LLM, or rules in nlu.py"]
+    I --> CL{Clear enough?}
+    CL -- no --> Q["Ask 'Did you mean…?'<br/>options + buttons"]
+    CL -- yes --> D{Dispatch}
+    D --> CALC["Loan calculator<br/>calculator_agent.py"]
+    D --> RAG["Bank Q&A<br/>info_agent.py"]
+    D --> FX["Exchange rates<br/>fx_agent.py"]
+    D --> FIX["Greeting / thanks<br/>fixed text"]
+    CALC --> RATES[("rates.json<br/>+ annuity formula")]
+    RAG --> IDX[("index.json · 83 chunks<br/>BM25 → top 3")]
+    FX --> HNB[("api.hnb.hr")]
+    CALC & RAG & FX & FIX --> OUT([Reply + quick-reply buttons])
+    Q --> OUT
+```
 
-**1. Preuzmite projekt**
+The bot asks a clarifying question when an uncertain typo fix would change the answer, when a message mentions a loan without saying whether the customer wants a calculation or information, or when document search finds only a partial match. The customer's choice comes back in through the first step. Conversation state (collected loan details, the last calculation, the bot's open question) lives in a `Conversation` object, stored in Redis for the web chat.
+
+## Design decisions
+
+**1. The LLM extracts parameters; the math is deterministic**
+- *What:* the model only pulls the loan type, amount, term and citizenship out of the message. The interest rate is looked up in [`data/rates.json`](data/rates.json) and the payment comes from the annuity formula in [`calculator.py`](bankbot/calculator.py).
+- *Why:* a bank cannot quote a rate or a payment that a model made up. Code also validates limits (amount, term, housing loans for citizens only) before anything is calculated.
+- *Trade-off:* rates and rules are maintained by hand in a file, and the bot can only answer number questions its formulas cover.
+
+**2. Every LLM step has a rule-based version**
+- *What:* each model call goes through `llm.ask(task, …, simulate=…)` in [`llm.py`](bankbot/llm.py). Without an API key, or when the call fails or returns unusable output, the `simulate` function answers with rules instead.
+- *Why:* the bot runs and can be tested without a key or network, CI never spends money, and a model outage degrades answers instead of breaking the chat.
+- *Trade-off:* two code paths to maintain and test, and the rules understand paraphrases much worse than a model.
+
+**3. BM25 instead of a vector database**
+- *What:* documents are split into chunks by heading once, at ingest time. Questions are matched with BM25 keyword scoring in [`retrieval.py`](bankbot/retrieval.py), with Croatian suffix stripping and a coverage threshold for "I don't know".
+- *Why:* the knowledge base is 83 chunks from 12 documents of banking terminology. At that size BM25 answers in milliseconds in-process, needs no embedding model or extra service, gives the same result every time, and shows why a chunk won.
+- *Trade-off:* no semantic matching. Synonyms and an English-to-Croatian glossary are maintained by hand. With thousands of chunks or many paraphrased questions, a hybrid of BM25 and embeddings would be the next step.
+
+**4. A Redis lock per conversation**
+- *What:* the web server handles each message inside `store.lock(session_id)` in [`web/sessions.py`](web/sessions.py): load the state, reply, save the state.
+- *Why:* two messages from the same conversation (a double click, two browser tabs) must not run at the same time and overwrite each other's state. A Redis lock works across processes and servers, and expires after 30 seconds if a worker crashes.
+- *Trade-off:* a second message waits for the first, and Redis becomes another component to run. Without it the server falls back to in-memory sessions, which do not survive a restart.
+
+## Features
+
+- Answers about the bank from PDF, Word and web pages, with the source of each answer
+- Loan calculator: asks for missing details, checks limits and citizenship rules, gives the monthly payment, and on request the total cost and a repayment schedule (also as CSV)
+- HNB exchange rates and currency conversion; loans requested in a foreign currency are converted to EUR
+- Croatian and English, typo correction and "Did you mean…?" questions with buttons
+- Web chat embedded in a demo bank website: typing indicator, quick replies, mobile layout, conversations expire after 30 minutes of inactivity
+- Conversations stored in Redis, every turn written to an audit log
+- 67 unit tests and 75 scripted conversations, run in GitHub Actions on every push
+
+## Quick start
+
+Requires **Python 3.12+** and Git.
 
 ```bash
 git clone https://github.com/xmann2411/bank-chatbot.git
 cd bank-chatbot
-```
-
-**2. Napravite virtualno okruženje i uključite ga**
-
-```bash
 python -m venv .venv
 ```
 
-Zatim, ovisno o terminalu:
+Activate the environment:
 
-| Terminal | Naredba |
+| Terminal | Command |
 |---|---|
 | Windows PowerShell | `.venv\Scripts\Activate.ps1` |
-| Windows Command Prompt (cmd) | `.venv\Scripts\activate.bat` |
-| macOS / Linux / Git Bash | `source .venv/bin/activate` (Git Bash: `source .venv/Scripts/activate`) |
+| Windows cmd | `.venv\Scripts\activate.bat` |
+| macOS / Linux | `source .venv/bin/activate` |
 
-Kad je okruženje uključeno, na početku retka u terminalu piše `(.venv)`. Ako PowerShell javi *"running scripts is disabled on this system"*, pogledajte [Česti problemi](#česti-problemi).
-
-**3. Instalirajte pakete** (traje nekoliko minuta)
+Install and run (installation takes a few minutes):
 
 ```bash
 pip install -r requirements.txt
-```
-
-**4. Pokrenite chat u terminalu**
-
-```bash
 python chat.py
 ```
 
-Probajte npr.:
+Try `gotovinski kredit 10000 eur na 3 godine`, `koji je tečaj dolara` or `how can I block my card`. Type `izlaz` to quit. The knowledge base is already built, so nothing else needs preparing.
 
-- `gotovinski kredit 10000 eur na 3 godine`
-- `koji je tečaj dolara`
-- `kako blokirati karticu`
-- `koje je radno vrijeme poslovnice u Splitu`
-
-Za izlaz upišite `izlaz`.
-
-Baza znanja je već napunjena (`data/knowledge/`), pa ništa ne treba pripremati.
-
-## Web chat
+**Web chat:**
 
 ```bash
 python -m web.app
 ```
 
-Otvorite **http://localhost:5000/**. Dobit ćete web stranicu Banke Demo s gumbom za chat u donjem desnom kutu na svakoj stranici. Na stranici **Virtualni asistent** (`/asistent.html`) chat je preko cijele stranice. Server se gasi s `Ctrl+C`.
+Open http://localhost:5000/ for the demo bank website with the chat button in the corner, or `/asistent.html` for a full-page chat. If port 5000 is taken (macOS uses it for AirPlay), start with `PORT=5001`.
 
-Ako je port 5000 zauzet (na macOS-u ga koristi AirPlay), pokrenite server na drugom portu:
+For activation errors in PowerShell and other common problems, see [Česti problemi](README.hr.md#česti-problemi) in the Croatian README.
 
-```bash
-PORT=5001 python -m web.app          # macOS / Linux / Git Bash
-$env:PORT=5001; python -m web.app    # Windows PowerShell
-```
+## Configuration
 
-Što chat radi:
+Everything is optional. Create `.env` from the template (`cp .env.example .env`, or `copy` on Windows):
 
-- Prije odgovora se kratko prikazuju točkice, kao da bot tipka.
-- Razgovor ostaje kad klijent prelazi s jedne stranice na drugu ili osvježi stranicu. Nakon 30 minuta neaktivnosti počinje novi razgovor.
-- Nudi prijedloge pitanja i gumbe za brze odgovore (npr. Gotovinski / Stambeni, Da / Ne).
-- Tablice (otplatni plan, naknade) prikazuju se kao tablice, a otplatni plan po mjesecima može se preuzeti kao CSV.
-- Gumbi "Izračunajte ratu" na stranici otvaraju chat i odmah pošalju pitanje (atribut `data-bankbot` na linku).
-- Na mobitelu se otvara preko cijelog zaslona.
-- Oznaka "demo način" u zaglavlju chata znači da bot radi bez API ključa.
+| Variable | Purpose |
+|---|---|
+| `ANTHROPIC_API_KEY` | Claude API key. Without it the bot runs in rules mode. |
+| `ANTHROPIC_MODEL` | Model to use (default `claude-opus-5-5`) |
+| `REDIS_URL` | Where web chat conversations are stored, e.g. `redis://localhost:6379/0` |
 
-Server se sam restarta kad promijenite Python kod. Isključuje se s `RELOAD=0`.
+`.env` is git-ignored. Restart the chat or server after changing it.
 
-### API
+**Redis:** start it with `docker compose up -d` (Docker Desktop must be running), set `REDIS_URL`, and start the server. It prints `Sesije: Redis (...)`, and http://localhost:5000/api/health returns `"sessions": "redis"`. Without Redis, conversations are kept in memory and lost on restart.
+
+### Web API
 
 | | |
 |---|---|
-| `POST /api/session` | novi razgovor → `{session_id, greeting, mode}` |
+| `POST /api/session` | new conversation → `{session_id, greeting, mode}` |
 | `POST /api/chat` | `{session_id, message}` → `{reply, quick_replies}` |
-| `GET /api/schedule/<session_id>.csv` | otplatni plan zadnjeg izračuna |
-| `GET /api/health` | način rada i gdje se spremaju razgovori (`redis` / `memory`) |
+| `GET /api/schedule/<session_id>.csv` | repayment schedule of the last calculation |
+| `GET /api/health` | mode and where sessions are stored (`redis` / `memory`) |
 
-## Postavke (`.env`)
-
-Sve postavke su opcionalne; bez njih sve radi. Za postavke napravite `.env` iz predloška:
-
-```bash
-cp .env.example .env          # macOS / Linux / Git Bash
-copy .env.example .env        # Windows (PowerShell ili cmd)
-```
-
-| Varijabla | Čemu služi |
-|---|---|
-| `ANTHROPIC_API_KEY` | ključ za Claude; bez njega bot radi u simuliranom modu |
-| `ANTHROPIC_MODEL` | koji model (zadano `claude-opus-5-5`; jeftinije `claude-sonnet-5-5`, `claude-haiku-4-5`) |
-| `REDIS_URL` | gdje spremati razgovore web chata, npr. `redis://localhost:6379/0` |
-
-`.env` je u `.gitignore`, pa ključ nikad ne završi u gitu. Nakon izmjene `.env` restartajte server.
-
-### Spremanje razgovora u Redis
-
-Bez Redisa web server drži razgovore u memoriji, pa ih restart servera izbriše. S Redisom razgovor preživi restart, a isti Redis može koristiti i više servera.
-
-1. Pokrenite Docker Desktop i pričekajte da piše *Engine running*.
-2. Pokrenite Redis (`docker-compose.yml` je u projektu):
-   ```bash
-   docker compose up -d
-   ```
-3. U `.env` postavite `REDIS_URL=redis://localhost:6379/0`.
-4. Pokrenite web server. Pri pokretanju mora pisati `Sesije: Redis (redis://localhost:6379/0)`, a http://localhost:5000/api/health vraća `"sessions": "redis"`.
-
-Redis se gasi s `docker compose down`. Razgovori ostaju spremljeni na disku i vrate se kod sljedećeg `docker compose up -d`.
-
-Detalji:
-
-- Svaki razgovor je jedan JSON pod ključem `bankbot:session:<id>`, s rokom od 30 minuta koji se produži kod svake poruke.
-- Sprema se zadnjih 40 poruka. Otplatni plan se ne sprema; kod učitavanja se ponovno izračuna iz iznosa, roka i stope.
-- Dvije poruke istog razgovora ne obrađuju se istovremeno (Redis lock).
-- Ako je `REDIS_URL` postavljen, a Redis ne radi, server ispiše upozorenje i drži razgovore u memoriji.
-
-### Pravi model (API ključ)
-
-Ključ se dobiva na [console.anthropic.com](https://console.anthropic.com) (API Keys). Plaća se prema potrošnji, odvojeno od Claude pretplate. Upišite ga u `.env` kao `ANTHROPIC_API_KEY=...` i restartajte chat ili server. U zaglavlju web chata nestane oznaka "demo način".
-
-## Kako bot radi
-
-Svaka poruka prolazi iste korake (`bankbot/agent.py`):
-
-1. **Otvoreno pitanje**: ako je bot upravo nešto pitao ("Jeste li državljanin?"), kratki odgovor ("da") ide tom pitanju.
-2. **Tipfeleri** se ispravljaju (samo u simuliranom modu).
-3. **Namjera**: pitanje o banci, izračun kredita, detalji izračuna, tečaj, pozdrav ili zahvala.
-4. **Jasnoća**: ako bot nije siguran što je klijent mislio, pita "Jeste li mislili…?" i ponudi opcije.
-5. **Subagent** odgovara: kalkulator, pretraga dokumentacije ili tečaj.
-
-### Simulirani i pravi mod
-
-Svaki korak koji može raditi model (`bankbot/llm.py`) ima i verziju po pravilima:
-
-| Korak | Bez API ključa | S API ključem |
-|---|---|---|
-| tipfeleri | rječnik + sličnost slova (`spelling.py`) | model |
-| namjera | pravila (`nlu.py`) | model, uz kontekst razgovora |
-| podaci za kredit | pravila (iznos, rok, vrsta, državljanstvo) | model vrati JSON |
-| upit za pretragu | sinonimi + mali englesko-hrvatski rječnik | model preformulira |
-| pretraga | BM25, 3 najbolja dijela dokumentacije | isto |
-| odgovor o banci | citat iz dokumentacije | model piše odgovor iz ta 3 dijela |
-| izračun kredita i tečaj | kod | kod |
-
-Ako model ne odgovori (mreža, limit, neispravan ključ), bot se za taj korak vrati na pravila, pa uvijek nešto odgovori.
-
-**Brojeve nikad ne računa model.** Kamatna stopa dolazi iz `data/rates.json`, a rata iz formule u `calculator.py`.
-
-### Tipfeleri i pitanja "Jeste li mislili...?"
-
-- **Tipfeleri** (`spelling.py`): svaka riječ se uspoređuje s rječnikom riječi iz baze znanja i ključnih riječi bota.
-  - Kad je ispravak siguran ("kartcu" → "karticu", "kerdit" → "kredit", "mjeseciiii" → "mjeseci"), bot ga primijeni bez pitanja.
-  - Kad nije siguran, a ispravak bi promijenio odgovor, pita: *"Jeste li mislili: „oročenja štednje“?"*
-  - Padeži poznatih riječi ("Splitu", "kreditna") ne smatraju se tipfelerima.
-- **Nejasna pitanja** (`clarify.py`):
-  - "kredit" ili "stambeni kredit" bez ičeg drugog: bot pita želi li klijent izračun rate ili uvjete i kamatne stope.
-  - Ako pretraga nađe nešto samo djelomično slično, bot ponudi pronađene teme umjesto da odgovori nešto krivo.
-- Na pitanje se odgovara brojem ("2"), riječju ("prvo"), s "da"/"ne", tekstom opcije ili klikom na gumb. Ako klijent umjesto toga postavi novo pitanje, bot odgovori na njega.
-
-### Kalkulator
-
-Skuplja četiri podatka i pita za one koji nedostaju: vrstu kredita, iznos, rok i je li klijent državljanin RH. Pravila su u `data/rates.json`:
-
-| | Gotovinski | Stambeni |
-|---|---|---|
-| Iznos | 1.000 – 40.000 EUR | 20.000 – 400.000 EUR |
-| Rok | 12 – 120 mjeseci | 60 – 360 mjeseci |
-| Državljani RH | 5,99 – 7,19 % | 3,49 – 4,09 % |
-| Nedržavljani | 7,19 – 8,39 % | nije dostupno |
-
-Stopa je uvijek fiksna. Ovisi o vrsti kredita, državljanstvu, roku i iznosu, a ne ovisi o tome gdje klijent prima plaću.
-
-- Na početku daje samo mjesečnu ratu. Ukupan iznos otplate, ukupnu kamatu i otplatni plan daje ako klijent pita. Otplatni plan po mjesecima u terminalu se sprema u `exports/`, a u web chatu se preuzima kao CSV.
-- Kad nedržavljanin traži stambeni kredit, pristojno upozori da to nije moguće i ponudi izračun za gotovinski.
-- Ako klijent traži kredit u stranoj valuti, objasni da su krediti samo u EUR, preračuna iznos po tečaju HNB-a i ponudi izračun s tim iznosom.
-- Iznos ili rok izvan granica javi odmah, uz dopuštene granice.
-
-### Tečajna lista
-
-Koristi se javni API HNB-a (`https://api.hnb.hr/tecajn-eur/v3`), bez ključa. Tečaj se sprema u dnevni cache (`data/cache/`), a preračun ide po srednjem tečaju. Nakon prikaza tečaja bot nudi preračun, a klijent može upisati samo iznos.
-
-## Baza znanja
-
-Bot ne čita PDF-ove i Word dokumente izravno. Svi izvori se jednom pretvore u markdown i izrežu na dijelove (chunkove), a bot pretražuje samo njih.
-
-```
-data/raw/pdf/*.pdf     ─┐
-data/raw/docx/*.docx   ─┼─ python -m scripts.ingest ─┐
-                        │                             ├─> data/knowledge/*.md ─> data/index.json (chunkovi)
-data/sources.json (URL) ─── python -m scripts.scrape ─┘
-```
-
-- **`scripts/ingest.py`** pretvara PDF i Word dokumente u markdown. Naslovi ostaju naslovi, a tablice ostaju tablice.
-- **`scripts/scrape.py`** je posebna skripta za web. Kreće od adrese iz `data/sources.json` i, uz `"crawl": true`, sama prati linkove na podstranice istog sitea. Miče izbornik, footer, breadcrumb, gumbe i skripte, a stranice označene s `noindex` preskače. Poštuje `robots.txt` i čeka sekundu između stranica.
-- Obje skripte na kraju ponovno izgrade `data/index.json`.
-
-Na pitanje klijenta bot pretraži chunkove (BM25, pretraga po ključnim riječima) i uzme **3 najbolje ocijenjena**. Ako nijedan nije dovoljno relevantan, kaže da tu informaciju nema.
-
-- **Novi dokument:** stavite ga u `data/raw/pdf/` ili `data/raw/docx/` i pokrenite `python -m scripts.ingest`.
-- **Nova web stranica:** dodajte je u `data/sources.json` i pokrenite `python -m scripts.scrape`.
-
-Svaki `.md` u zaglavlju ima datum obrade, pa nakon ingesta git pokazuje izmjene u svim datotekama baze znanja, i kad se sadržaj nije promijenio. Restartajte chat ili server da učitaju novi indeks.
-
-## Testni podaci
-
-Banka i svi njeni dokumenti su izmišljeni. Brojke na web stranici i u dokumentima usklađene su s `data/rates.json`. Generirani dokumenti su već u repozitoriju, pa ove skripte ne treba pokretati:
-
-- `python -m scripts.build_demo_site` gradi web stranicu banke u `data/raw/web/` (8 stranica + stranica virtualnog asistenta).
-- `python -m scripts.generate_demo_docs` generira testne PDF i Word dokumente. Treba TTF font s hrvatskim slovima: na Windowsima i macOS-u to je Arial, a na Linuxu paket `fonts-dejavu-core`.
-
-## Testovi
+## Tests
 
 ```bash
 python -m unittest
 ```
 
-Pokreću se iz korijena projekta. Četiri testa za pravi Redis preskaču se, osim ako postavite `REDIS_TEST_URL` (baza 15 je odvojena od pravih razgovora):
+Four tests run against a real Redis only when `REDIS_TEST_URL` is set (database 15 keeps them apart from real conversations):
 
 ```bash
-REDIS_TEST_URL=redis://localhost:6379/15 python -m unittest                 # macOS / Linux / Git Bash
-$env:REDIS_TEST_URL="redis://localhost:6379/15"; python -m unittest         # Windows PowerShell
+REDIS_TEST_URL=redis://localhost:6379/15 python -m unittest
 ```
 
-### Testni razgovori
-
-`scripts/run_scenarios.py` pušta 75 razgovora kroz bota (kredit, preračun valute, tečaj, pitanja o banci, engleski, pitanja izvan teme, tipfeleri, pojašnjenja). Ispisuje cijeli razgovor i provjerava sadrži li svaki odgovor ono što mora, npr. "292,02 EUR".
+`scripts/run_scenarios.py` runs 75 scripted conversations (loans, currency conversion, exchange rates, bank questions, English, off-topic questions, typos, clarifications) and checks that each reply contains what it must, for example `292,02 EUR`:
 
 ```bash
-python -m scripts.run_scenarios                        # svi razgovori
-python -m scripts.run_scenarios --group kredit         # samo jedna grupa
-python -m scripts.run_scenarios --only-failed          # samo oni s greškom
-python -m scripts.run_scenarios --out razgovori.md     # izvještaj u datoteku
+python -m scripts.run_scenarios                   # all conversations
+python -m scripts.run_scenarios --group kredit    # one group
+python -m scripts.run_scenarios --only-failed     # failures only
+python -m scripts.run_scenarios --out report.md   # write a report
 ```
 
-Skripta radi u trenutno aktivnom modu, pa se s API ključem tako može usporediti pravi model sa simuliranim. Grupa `tecaj` dohvaća pravu tečajnu listu, pa treba internet. Novi razgovor dodaje se u listu `SCENARIOS` na vrhu skripte. Isti razgovori vrte se i u `python -m unittest`, s lažnom tečajnom listom.
+The same conversations run inside `python -m unittest` with a fake exchange-rate list. [GitHub Actions](.github/workflows/tests.yml) runs everything on Ubuntu with Python 3.12 and 3.14 and a real Redis on every push and pull request.
 
-### GitHub Actions
-
-Na svaki push i pull request [workflow](.github/workflows/tests.yml) pokrene sve testove na Ubuntu s Pythonom 3.12 i 3.14, uz pravi Redis. Rezultati su u kartici **Actions** na GitHubu, a run se može pokrenuti i ručno (**Run workflow**).
-
-## Struktura
+## Project structure
 
 ```
-chat.py                       chat u terminalu
-web/app.py                    web server: stranica banke + chat API
-web/sessions.py               spremanje razgovora: Redis ili memorija
-web/static/                   chat prozor (chat-widget.js, chat-widget.css)
-bankbot/agent.py              glavni agent: koraci 1–5 iz "Kako bot radi"
-bankbot/calculator_agent.py   kalkulator: skupljanje podataka, detalji, otplatni plan
-bankbot/calculator.py         izračun: stopa iz rates.json, anuitet, otplatni plan
-bankbot/info_agent.py         pitanja o banci (pretraga + odgovor)
-bankbot/retrieval.py          chunking i BM25 pretraga
-bankbot/fx_agent.py, fx.py    tečaj i preračun, HNB API
-bankbot/llm.py                poziv modela + povratak na pravila
-bankbot/nlu.py                pravila: namjera, iznosi, rokovi, jezik
-bankbot/spelling.py           ispravljanje tipfelera
-bankbot/clarify.py            pitanja "Jeste li mislili...?"
-bankbot/texts.py              tekstovi odgovora (hr/en)
-bankbot/config.py             putanje i postavke iz .env
-bankbot/audit.py              audit log (logs/audit.jsonl)
-scripts/                      ingest, scrape, testni razgovori, testni podaci
-data/rates.json               kamatne stope i granice kredita
-data/raw/                     izvorni dokumenti (PDF, Word, web stranica banke)
-data/knowledge/, index.json   baza znanja (markdown i chunkovi)
-tests/                        testovi
-docker-compose.yml            Redis za razgovore
-.github/workflows/tests.yml   GitHub Actions
+chat.py                       terminal chat
+web/app.py                    web server: demo bank website + chat API
+web/sessions.py               conversation storage: Redis or memory
+web/static/                   chat widget (JS, CSS)
+bankbot/agent.py              message flow from the diagram above
+bankbot/calculator_agent.py   loan calculator conversation
+bankbot/calculator.py         rate lookup, annuity, repayment schedule
+bankbot/info_agent.py         bank Q&A: search + answer
+bankbot/retrieval.py          chunking and BM25 search
+bankbot/fx_agent.py, fx.py    exchange rates, HNB API
+bankbot/llm.py                model calls with rule-based fallback
+bankbot/nlu.py                rules: intent, amounts, terms, language
+bankbot/spelling.py           typo correction
+bankbot/clarify.py            "Did you mean…?" questions
+scripts/                      ingest, scrape, scripted conversations, demo data
+data/rates.json               interest rates and loan limits
+data/raw/                     source documents and the demo bank website
+data/knowledge/, index.json   knowledge base (markdown and chunks)
+tests/                        tests
 ```
 
-## Česti problemi
-
-**PowerShell: "running scripts is disabled on this system" kod uključivanja `.venv`**
-Windows po zadanom ne dopušta pokretanje skripti. Jednom pokrenite:
-```powershell
-Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
-```
-Ili koristite Command Prompt (`.venv\Scripts\activate.bat`). Može i bez uključivanja okruženja, pozivom Pythona izravno: `.venv\Scripts\python chat.py`.
-
-**`python` nije pronađen**
-Na macOS-u i Linuxu naredba je često `python3` (`python3 -m venv .venv`). Kad je okruženje uključeno, radi i `python`. Na Windowsima probajte `py`.
-
-**"Address already in use" / port 5000 zauzet**
-Pokrenite server na drugom portu (`PORT=5001`, vidi [Web chat](#web-chat)). Na macOS-u port 5000 zauzima AirPlay Receiver.
-
-**Server ispiše "UPOZORENJE: Redis … nije dostupan"**
-Redis ne radi. Provjerite je li Docker Desktop pokrenut i je li pokrenut `docker compose up -d`. Bez Redisa sve radi, samo razgovori nestaju kod restarta servera.
-
-**Chat na stranici kaže "Server nije dostupan"**
-Web server nije pokrenut ili je stranica otvorena kao datoteka. Stranicu otvarajte preko http://localhost:5000/, a ne dvoklikom na HTML datoteku.
-
-**Tečaj: "Trenutno ne mogu dohvatiti tečajnu listu HNB-a"**
-Nema interneta ili HNB API trenutno ne odgovara. Ostatak bota radi normalno.
-
-## Ograničenja simuliranog moda
-
-Bez API ključa bot uspoređuje riječi, a ne značenje. Pitanja postavljena posve drugim riječima ponekad promaši; za najčešće slučajeve u `retrieval.py` postoje popisi sinonima i englesko-hrvatskih pojmova. Na engleska pitanja o banci vraća dijelove dokumentacije na hrvatskom, jer nema tko prevesti. S pravim modelom oba problema nestaju.
+The knowledge base is rebuilt with `python -m scripts.ingest` (PDF and Word) and `python -m scripts.scrape` (web pages). The Croatian README describes the pipeline, the calculator rules and the demo data in more detail.
