@@ -3,6 +3,7 @@ python-dotenv>=1.0
 requests>=2.31
 flask>=3.0
 redis>=5.0
+gunicorn>=23.0  # produkcijski server u Dockeru (na Windowsima ne radi)
 
 # punjenje baze znanja
 pymupdf4llm>=0.0.17

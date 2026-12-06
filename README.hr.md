@@ -101,6 +101,18 @@ Server se sam restarta kad promijenite Python kod. Isključuje se s `RELOAD=0`.
 | `GET /api/schedule/<session_id>.csv` | otplatni plan zadnjeg izračuna |
 | `GET /api/health` | način rada i gdje se spremaju razgovori (`redis` / `memory`) |
 
+### Pokretanje u Dockeru
+
+Cijela aplikacija (gunicorn) i Redis u containerima, bez instaliranja Pythona. Docker Desktop mora biti pokrenut.
+
+```bash
+docker compose up -d --build
+```
+
+Otvorite http://localhost:8000/. http://localhost:8000/api/health vraća `"sessions": "redis"`. Logovi: `docker compose logs -f app`, gašenje: `docker compose down`. Bez `ANTHROPIC_API_KEY` u `.env` container radi u simuliranom modu.
+
+Postavke servera u Dockeru su u `gunicorn.conf.py`. Uz Redis rade 2 workera s po 4 dretve, a bez Redisa samo 1 worker, jer workeri ne dijele memoriju pa bi se razgovori pomiješali.
+
 ## Postavke (`.env`)
 
 Sve postavke su opcionalne; bez njih sve radi. Za postavke napravite `.env` iz predloška:
@@ -123,14 +135,14 @@ copy .env.example .env        # Windows (PowerShell ili cmd)
 Bez Redisa web server drži razgovore u memoriji, pa ih restart servera izbriše. S Redisom razgovor preživi restart, a isti Redis može koristiti i više servera.
 
 1. Pokrenite Docker Desktop i pričekajte da piše *Engine running*.
-2. Pokrenite Redis (`docker-compose.yml` je u projektu):
+2. Pokrenite samo Redis (`docker-compose.yml` je u projektu):
    ```bash
-   docker compose up -d
+   docker compose up -d redis
    ```
 3. U `.env` postavite `REDIS_URL=redis://localhost:6379/0`.
 4. Pokrenite web server. Pri pokretanju mora pisati `Sesije: Redis (redis://localhost:6379/0)`, a http://localhost:5000/api/health vraća `"sessions": "redis"`.
 
-Redis se gasi s `docker compose down`. Razgovori ostaju spremljeni na disku i vrate se kod sljedećeg `docker compose up -d`.
+Redis se gasi s `docker compose down`. Razgovori ostaju spremljeni na disku i vrate se kod sljedećeg `docker compose up -d redis`.
 
 Detalji:
 
@@ -288,7 +300,8 @@ data/rates.json               kamatne stope i granice kredita
 data/raw/                     izvorni dokumenti (PDF, Word, web stranica banke)
 data/knowledge/, index.json   baza znanja (markdown i chunkovi)
 tests/                        testovi
-docker-compose.yml            Redis za razgovore
+Dockerfile, gunicorn.conf.py  image aplikacije i postavke produkcijskog servera
+docker-compose.yml            aplikacija + Redis
 .github/workflows/tests.yml   GitHub Actions
 ```
 
@@ -308,7 +321,7 @@ Na macOS-u i Linuxu naredba je često `python3` (`python3 -m venv .venv`). Kad j
 Pokrenite server na drugom portu (`PORT=5001`, vidi [Web chat](#web-chat)). Na macOS-u port 5000 zauzima AirPlay Receiver.
 
 **Server ispiše "UPOZORENJE: Redis … nije dostupan"**
-Redis ne radi. Provjerite je li Docker Desktop pokrenut i je li pokrenut `docker compose up -d`. Bez Redisa sve radi, samo razgovori nestaju kod restarta servera.
+Redis ne radi. Provjerite je li Docker Desktop pokrenut i je li pokrenut `docker compose up -d redis`. Bez Redisa sve radi, samo razgovori nestaju kod restarta servera.
 
 **Chat na stranici kaže "Server nije dostupan"**
 Web server nije pokrenut ili je stranica otvorena kao datoteka. Stranicu otvarajte preko http://localhost:5000/, a ne dvoklikom na HTML datoteku.

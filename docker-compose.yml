@@ -4,6 +4,12 @@
 #   docker compose down       ugasi
 #
 # U .env postavite REDIS_URL=redis://localhost:6379/0
+#
+# Cijela aplikacija u Dockeru (servis "app", gunicorn) uz Redis:
+#
+#   docker compose up -d --build    izgradi image i pokreni oba servisa -> http://localhost:8000
+#   docker compose up -d redis      samo Redis, za lokalni server (python -m web.app)
+#   docker compose logs -f app      logovi aplikacije
 services:
   redis:
     image: redis:7-alpine
@@ -14,6 +20,28 @@ services:
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - redis-data:/data
+    restart: unless-stopped
+    # Da "app" zna kad je Redis spreman primati veze.
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build: .
+    container_name: bankbot-app
+    ports:
+      - "127.0.0.1:8000:8000"  # dostupno samo s ovog računala
+    environment:
+      # Unutar Dockera Redis se zove po imenu servisa, a ne localhost.
+      REDIS_URL: redis://redis:6379/0
+      # API ključ i model iz .env, ako postoje; bez ključa bot radi u simuliranom modu.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-}
+    depends_on:
+      redis:
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:

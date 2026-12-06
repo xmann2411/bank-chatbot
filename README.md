@@ -104,6 +104,16 @@ python -m web.app
 
 Open http://localhost:5000/ for the demo bank website with the chat button in the corner, or `/asistent.html` for a full-page chat. If port 5000 is taken (macOS uses it for AirPlay), start with `PORT=5001`.
 
+### Run with Docker
+
+The whole app (gunicorn) and Redis in containers, no Python setup needed. Docker Desktop must be running.
+
+```bash
+docker compose up -d --build
+```
+
+Open http://localhost:8000/. http://localhost:8000/api/health returns `"sessions": "redis"`. Logs: `docker compose logs -f app`. Stop with `docker compose down`. The container runs in rules mode unless `ANTHROPIC_API_KEY` is set in `.env`.
+
 For activation errors in PowerShell and other common problems, see [Česti problemi](README.hr.md#česti-problemi) in the Croatian README.
 
 ## Configuration
@@ -118,7 +128,7 @@ Everything is optional. Create `.env` from the template (`cp .env.example .env`,
 
 `.env` is git-ignored. Restart the chat or server after changing it.
 
-**Redis:** start it with `docker compose up -d` (Docker Desktop must be running), set `REDIS_URL`, and start the server. It prints `Sesije: Redis (...)`, and http://localhost:5000/api/health returns `"sessions": "redis"`. Without Redis, conversations are kept in memory and lost on restart.
+**Redis:** start only Redis with `docker compose up -d redis` (Docker Desktop must be running), set `REDIS_URL`, and start the server. It prints `Sesije: Redis (...)`, and http://localhost:5000/api/health returns `"sessions": "redis"`. Without Redis, conversations are kept in memory and lost on restart.
 
 ### Web API
 
@@ -174,6 +184,8 @@ data/rates.json               interest rates and loan limits
 data/raw/                     source documents and the demo bank website
 data/knowledge/, index.json   knowledge base (markdown and chunks)
 tests/                        tests
+Dockerfile, gunicorn.conf.py  app image and production server settings
+docker-compose.yml            app + Redis
 ```
 
 The knowledge base is rebuilt with `python -m scripts.ingest` (PDF and Word) and `python -m scripts.scrape` (web pages). The Croatian README describes the pipeline, the calculator rules and the demo data in more detail.

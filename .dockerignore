@@ -1,0 +1,11 @@
+# Što ne ide u Docker image
+.env
+.venv/
+logs/
+exports/
+data/cache/
+.git/
+__pycache__/
+**/__pycache__/
+*.pyc
+PLAN_NADOGRADNJE.md
